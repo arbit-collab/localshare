@@ -1,0 +1,24 @@
+# Gradle / build
+.gradle/
+**/build/
+
+# Local config
+local.properties
+.idea/
+*.iml
+
+# APK / AAB outputs
+*.apk
+*.aab
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# App-specific local folders
+.android/
+.android-user/
+.gradle-user/
