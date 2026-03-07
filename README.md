@@ -2,6 +2,12 @@
 
 Android app for file sharing, room chat, and JSON note exchange over a **local Wi-Fi hotspot network** with **no internet required** and **no Bluetooth**.
 
+## Latest Release
+- Version: **v1.1.2**
+- Release: https://github.com/arbit-collab/localshare/releases/tag/v1.1.2
+- APK: https://github.com/arbit-collab/localshare/releases/download/v1.1.2/localshare-v1.1.2-hotspot-debug.apk
+- Release notes are also tracked in CHANGELOG.md.
+
 ## Stack
 - Kotlin + Jetpack Compose
 - Min SDK 26, target SDK 35
@@ -10,7 +16,11 @@ Android app for file sharing, room chat, and JSON note exchange over a **local W
 - Room database (messages, notes, files, transfer metadata)
 - Foreground Service for hosting
 
-## Features Implemented\n- Session name lock at startup (name is fixed for that app session)\n- One-to-one peer messaging and file sharing (target specific peer)\n- Group messaging/file sharing to all connected peers\n- Host duplicate-message guard via envelope-id dedupe
+## Features Implemented
+- Session name lock at startup (name is fixed for that app session)
+- One-to-one peer messaging and file sharing (target specific peer)
+- Group messaging/file sharing to all connected peers
+- Host duplicate-message guard via envelope-id dedupe
 - Host/Join roles
 - Pairing via QR payload (`LOCALSHARE|http://<ip>:<port>|<token>`) and manual IP/port/token
 - Host helper for likely LAN IP suggestions
@@ -77,4 +87,6 @@ Declared in `AndroidManifest.xml`:
 - Transport security currently uses pairing token auth.
 - AES-GCM encryption is not enabled yet, but architecture isolates networking so encryption can be layered later.
 - Host reliability is tied to foreground service lifecycle.
+
+
 
