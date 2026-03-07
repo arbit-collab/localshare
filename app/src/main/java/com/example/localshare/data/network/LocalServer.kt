@@ -44,6 +44,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
 import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,10 +100,28 @@ class LocalServer(
     }
 
     fun stop() {
+        runBlocking {
+            socketMutex.withLock {
+                sockets.values.forEach { peer ->
+                    runCatching {
+                        peer.session.close(CloseReason(CloseReason.Codes.NORMAL, "Host ended session"))
+                    }
+                }
+                sockets.clear()
+            }
+
+            callSocketMutex.withLock {
+                callSockets.values.forEach { peer ->
+                    runCatching {
+                        peer.session.close(CloseReason(CloseReason.Codes.NORMAL, "Host ended session"))
+                    }
+                }
+                callSockets.clear()
+            }
+        }
+
         engine?.stop(500, 1500)
         engine = null
-        sockets.clear()
-        callSockets.clear()
         recentMessages.clear()
         _peers.value = emptyList()
     }
@@ -693,6 +712,8 @@ class LocalServer(
         val session: WebSocketSession
     )
 }
+
+
 
 
 

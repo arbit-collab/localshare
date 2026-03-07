@@ -34,6 +34,7 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
     val roomId = repository.currentRoomId
     val incomingCallFrames = repository.incomingCallFrames
     val removedByHostEvents = repository.removedByHostEvents
+    val sessionEndedEvents = repository.sessionEndedEvents
 
     private val _sessionName = MutableStateFlow("")
     val sessionName: StateFlow<String> = _sessionName.asStateFlow()
@@ -200,9 +201,9 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun downloadFile(fileId: String) {
+    fun downloadFile(fileId: String, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            repository.downloadFile(fileId)
+            onResult(repository.downloadFile(fileId))
         }
     }
 
@@ -262,3 +263,4 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         repository.close()
     }
 }
+

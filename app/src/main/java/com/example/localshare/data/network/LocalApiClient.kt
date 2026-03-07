@@ -1,4 +1,4 @@
-﻿package com.example.localshare.data.network
+package com.example.localshare.data.network
 
 import android.content.Context
 import android.net.Uri
@@ -57,15 +57,16 @@ class LocalApiClient(
         install(ContentNegotiation) { json(json) }
         install(WebSockets)
         install(HttpTimeout) {
-            requestTimeoutMillis = 4_000
-            connectTimeoutMillis = 2_500
-            socketTimeoutMillis = 4_000
+            requestTimeoutMillis = 300_000
+            connectTimeoutMillis = 4_000
+            socketTimeoutMillis = 300_000
         }
         install(Logging) { level = LogLevel.INFO }
     }
 
     private var pairingInfo: PairingInfo? = null
     private var deviceName: String = NetworkUtils.deviceName()
+    private val maxUploadBytes = 64L * 1024L * 1024L
 
     fun configure(baseUrl: String, token: String, name: String) {
         pairingInfo = PairingInfo(baseUrl = baseUrl.removeSuffix("/"), token = token)
@@ -130,16 +131,14 @@ class LocalApiClient(
         val size = querySize(uri)
         val mimeType = queryMimeType(uri, fileName)
 
+        if (size != null && size > maxUploadBytes) {
+            error("File too large. Max supported is 64 MB")
+        }
+
         onProgress(0L, size ?: -1L)
 
         val bytes = withContext(Dispatchers.IO) {
-            if (uri.scheme.equals("file", ignoreCase = true)) {
-                val local = uri.path?.let { File(it) }
-                local?.takeIf { it.exists() }?.readBytes() ?: error("Unable to open selected file")
-            } else {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Unable to open selected file")
-            }
+            readUriBytesWithLimit(uri, maxUploadBytes)
         }
 
         val result: FileMetaDto = client.post("${conn.baseUrl}/upload") {
@@ -211,16 +210,22 @@ class LocalApiClient(
                 }
 
                 val channel = response.bodyAsChannel()
+                var received = baseReceived
                 FileOutputStream(target, append).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var received = baseReceived
-                    while (!channel.isClosedForRead) {
+                    while (true) {
                         val read = channel.readAvailable(buffer, 0, buffer.size)
-                        if (read <= 0) break
+                        if (read == -1) break
+                        if (read == 0) continue
+
                         output.write(buffer, 0, read)
                         received += read
                         onProgress(received, total)
                     }
+                }
+
+                if (total > 0L && received < total) {
+                    error("Download interrupted before completion")
                 }
             }
 
@@ -297,6 +302,32 @@ class LocalApiClient(
         client.close()
     }
 
+    private fun readUriBytesWithLimit(uri: Uri, maxBytes: Long): ByteArray {
+        val input = if (uri.scheme.equals("file", ignoreCase = true)) {
+            val local = uri.path?.let { File(it) }
+            local?.takeIf { it.exists() }?.inputStream() ?: error("Unable to open selected file")
+        } else {
+            context.contentResolver.openInputStream(uri) ?: error("Unable to open selected file")
+        }
+
+        input.use { stream ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                if (read == 0) continue
+                total += read
+                if (total > maxBytes) {
+                    error("File too large. Max supported is 64 MB")
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String {
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val local = uri.path?.let { File(it) }
@@ -354,7 +385,4 @@ class LocalApiClient(
         return pairingInfo ?: error("Client not configured")
     }
 }
-
-
-
 

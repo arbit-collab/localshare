@@ -115,14 +115,10 @@ fun FilesScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
-                                if (hasLocal) {
-                                    pendingSaveFileId = file.id
-                                    saveFileLauncher.launch(file.fileName)
-                                } else {
-                                    vm.downloadFile(file.id)
-                                }
+                                pendingSaveFileId = file.id
+                                saveFileLauncher.launch(file.fileName)
                             }) {
-                                Text(if (hasLocal) "Save" else "Download")
+                                Text("Save")
                             }
 
                             if (canPreview && !hasLocal) {
@@ -137,8 +133,13 @@ fun FilesScreen(
                                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                         }
                                     } else {
-                                        vm.downloadFile(file.id)
-                                        Toast.makeText(context, "Downloading for preview", Toast.LENGTH_SHORT).show()
+                                        vm.downloadFile(file.id) { ok ->
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "Preview ready" else "Preview download failed",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
                                 }) {
                                     Text("Preview")
@@ -207,4 +208,3 @@ private fun readTextPreview(path: String): String? {
         }
     }.getOrNull()
 }
-

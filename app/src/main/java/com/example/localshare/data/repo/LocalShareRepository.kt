@@ -77,6 +77,9 @@ class LocalShareRepository(
     private val _removedByHostEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
     val removedByHostEvents: SharedFlow<Unit> = _removedByHostEvents.asSharedFlow()
 
+    private val _sessionEndedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val sessionEndedEvents: SharedFlow<Unit> = _sessionEndedEvents.asSharedFlow()
+
     val hostState: StateFlow<HostState> = hostManager.hostState
 
     val messages = _currentRoomId.flatMapLatest { db.messageDao().observeRoom(it) }
@@ -279,7 +282,7 @@ class LocalShareRepository(
     }
 
     suspend fun sendCallFrame(frame: CallFrame) {
-        repeat(3) { attempt ->
+        for (attempt in 0 until 3) {
             val session = callWsSession
             if (session != null) {
                 val sent = runCatching {
@@ -323,11 +326,13 @@ class LocalShareRepository(
     }
 
     suspend fun uploadFiles(uris: List<Uri>, targetDevice: String) {
-        uris.forEach { uri ->
+        uris.forEachIndexed { index, uri ->
             runCatching { uploadFile(uri, targetDevice) }
+            if (index < uris.lastIndex) delay(120L)
         }
     }
-    suspend fun uploadFile(uri: Uri, targetDevice: String) {
+
+    suspend fun uploadFile(uri: Uri, targetDevice: String): Boolean {
         val transferId = UUID.randomUUID().toString()
         val fileNameGuess = uri.lastPathSegment ?: "upload"
         val startedAt = System.currentTimeMillis()
@@ -349,30 +354,46 @@ class LocalShareRepository(
             )
         )
 
-        runCatching {
-            apiClient.uploadFile(uri, targetDevice = targetDevice) { sent, total ->
-                scope.launch {
-                    val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(1)
-                    val speed = sent / elapsedSec
-                    val eta = if (total > 0 && speed > 0) ((total - sent).coerceAtLeast(0L) / speed) else 0L
-                    db.transferDao().upsert(
-                        TransferEntity(
-                            id = transferId,
-                            fileId = null,
-                            fileName = fileNameGuess,
-                            direction = TransferDirection.OUTGOING,
-                            status = TransferStatus.IN_PROGRESS,
-                            totalBytes = total.coerceAtLeast(0L),
-                            transferredBytes = sent,
-                            speedBytesPerSecond = speed,
-                            etaSeconds = eta,
-                            updatedAt = System.currentTimeMillis(),
-                            error = null
+        var uploadedMeta: com.example.localshare.data.model.FileMetaDto? = null
+        var lastError: Throwable? = null
+
+        for (attempt in 0 until 3) {
+            val attemptResult = runCatching {
+                apiClient.uploadFile(uri, targetDevice = targetDevice) { sent, total ->
+                    scope.launch {
+                        val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(1)
+                        val speed = sent / elapsedSec
+                        val eta = if (total > 0 && speed > 0) ((total - sent).coerceAtLeast(0L) / speed) else 0L
+                        db.transferDao().upsert(
+                            TransferEntity(
+                                id = transferId,
+                                fileId = null,
+                                fileName = fileNameGuess,
+                                direction = TransferDirection.OUTGOING,
+                                status = TransferStatus.IN_PROGRESS,
+                                totalBytes = total.coerceAtLeast(0L),
+                                transferredBytes = sent,
+                                speedBytesPerSecond = speed,
+                                etaSeconds = eta,
+                                updatedAt = System.currentTimeMillis(),
+                                error = null
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }.onSuccess { uploaded ->
+
+            if (attemptResult.isSuccess) {
+                uploadedMeta = attemptResult.getOrNull()
+                break
+            }
+
+            lastError = attemptResult.exceptionOrNull()
+            if (attempt < 2) delay((attempt + 1) * 700L)
+        }
+
+        val uploaded = uploadedMeta
+        if (uploaded != null) {
             val resolvedLocalPath = localPath.takeIf { it.isNotBlank() && File(it).exists() }.orEmpty()
 
             db.fileDao().insert(
@@ -409,27 +430,29 @@ class LocalShareRepository(
             }
 
             syncFiles()
-        }.onFailure { err ->
-            db.transferDao().upsert(
-                TransferEntity(
-                    id = transferId,
-                    fileId = null,
-                    fileName = fileNameGuess,
-                    direction = TransferDirection.OUTGOING,
-                    status = TransferStatus.FAILED,
-                    totalBytes = 0L,
-                    transferredBytes = 0L,
-                    speedBytesPerSecond = 0L,
-                    etaSeconds = 0L,
-                    updatedAt = System.currentTimeMillis(),
-                    error = err.message
-                )
-            )
+            return true
         }
+
+        db.transferDao().upsert(
+            TransferEntity(
+                id = transferId,
+                fileId = null,
+                fileName = fileNameGuess,
+                direction = TransferDirection.OUTGOING,
+                status = TransferStatus.FAILED,
+                totalBytes = 0L,
+                transferredBytes = 0L,
+                speedBytesPerSecond = 0L,
+                etaSeconds = 0L,
+                updatedAt = System.currentTimeMillis(),
+                error = lastError?.message
+            )
+        )
+        return false
     }
 
-    suspend fun downloadFile(fileId: String) {
-        val meta = db.fileDao().getById(fileId) ?: return
+    suspend fun downloadFile(fileId: String): Boolean {
+        val meta = db.fileDao().getById(fileId) ?: return false
         val transferId = UUID.randomUUID().toString()
         val target = File(File(context.filesDir, "downloads").apply { mkdirs() }, sanitizeFileName(meta.fileName, meta.id))
         val startedAt = System.currentTimeMillis()
@@ -450,30 +473,45 @@ class LocalShareRepository(
             )
         )
 
-        runCatching {
-            apiClient.downloadFile(fileId, target) { read, total ->
-                scope.launch {
-                    val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(1)
-                    val speed = read / elapsedSec
-                    val eta = if (total > 0 && speed > 0) ((total - read).coerceAtLeast(0L) / speed) else 0L
-                    db.transferDao().upsert(
-                        TransferEntity(
-                            id = transferId,
-                            fileId = fileId,
-                            fileName = meta.fileName,
-                            direction = TransferDirection.INCOMING,
-                            status = TransferStatus.IN_PROGRESS,
-                            totalBytes = total.coerceAtLeast(meta.sizeBytes),
-                            transferredBytes = read,
-                            speedBytesPerSecond = speed,
-                            etaSeconds = eta,
-                            updatedAt = System.currentTimeMillis(),
-                            error = null
+        var downloadOk = false
+        var lastError: Throwable? = null
+
+        for (attempt in 0 until 3) {
+            val result = runCatching {
+                apiClient.downloadFile(fileId, target) { read, total ->
+                    scope.launch {
+                        val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(1)
+                        val speed = read / elapsedSec
+                        val eta = if (total > 0 && speed > 0) ((total - read).coerceAtLeast(0L) / speed) else 0L
+                        db.transferDao().upsert(
+                            TransferEntity(
+                                id = transferId,
+                                fileId = fileId,
+                                fileName = meta.fileName,
+                                direction = TransferDirection.INCOMING,
+                                status = TransferStatus.IN_PROGRESS,
+                                totalBytes = total.coerceAtLeast(meta.sizeBytes),
+                                transferredBytes = read,
+                                speedBytesPerSecond = speed,
+                                etaSeconds = eta,
+                                updatedAt = System.currentTimeMillis(),
+                                error = null
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }.onSuccess {
+
+            if (result.isSuccess) {
+                downloadOk = true
+                break
+            }
+
+            lastError = result.exceptionOrNull()
+            if (attempt < 2) delay((attempt + 1) * 600L)
+        }
+
+        if (downloadOk) {
             db.fileDao().insert(meta.copy(storedPath = target.absolutePath))
             db.transferDao().upsert(
                 TransferEntity(
@@ -490,23 +528,25 @@ class LocalShareRepository(
                     error = null
                 )
             )
-        }.onFailure { err ->
-            db.transferDao().upsert(
-                TransferEntity(
-                    id = transferId,
-                    fileId = fileId,
-                    fileName = meta.fileName,
-                    direction = TransferDirection.INCOMING,
-                    status = TransferStatus.FAILED,
-                    totalBytes = meta.sizeBytes,
-                    transferredBytes = target.length(),
-                    speedBytesPerSecond = 0L,
-                    etaSeconds = 0L,
-                    updatedAt = System.currentTimeMillis(),
-                    error = err.message
-                )
-            )
+            return true
         }
+
+        db.transferDao().upsert(
+            TransferEntity(
+                id = transferId,
+                fileId = fileId,
+                fileName = meta.fileName,
+                direction = TransferDirection.INCOMING,
+                status = TransferStatus.FAILED,
+                totalBytes = meta.sizeBytes,
+                transferredBytes = target.length(),
+                speedBytesPerSecond = 0L,
+                etaSeconds = 0L,
+                updatedAt = System.currentTimeMillis(),
+                error = lastError?.message
+            )
+        )
+        return false
     }
 
     suspend fun ensureInlineMedia(fileId: String): String? = withContext(Dispatchers.IO) {
@@ -570,6 +610,7 @@ class LocalShareRepository(
             while (isActive) {
                 if (_connection.value == null) break
                 var removedByHost = false
+                var sessionEndedByHost = false
 
                 runCatching {
                     wsSession = apiClient.openChatSession()
@@ -587,10 +628,16 @@ class LocalShareRepository(
                     if (closeReason?.message?.contains("Removed by host", ignoreCase = true) == true) {
                         removedByHost = true
                     }
+                    if (closeReason?.message?.contains("Host ended session", ignoreCase = true) == true) {
+                        sessionEndedByHost = true
+                    }
                 }.onFailure { err ->
                     _peers.value = emptyList()
-                    if (err.message.orEmpty().contains("Removed by host", ignoreCase = true)) {
+                    val message = err.message.orEmpty()
+                    if (message.contains("Removed by host", ignoreCase = true)) {
                         removedByHost = true
+                    } else if (message.contains("Host ended session", ignoreCase = true)) {
+                        sessionEndedByHost = true
                     } else {
                         delay(1500)
                     }
@@ -601,6 +648,14 @@ class LocalShareRepository(
                     _connection.value = null
                     _peers.value = emptyList()
                     _removedByHostEvents.tryEmit(Unit)
+                    break
+                }
+
+                if (sessionEndedByHost) {
+                    notifications.cancelIncomingCallNotification()
+                    _connection.value = null
+                    _peers.value = emptyList()
+                    _sessionEndedEvents.tryEmit(Unit)
                     break
                 }
 
@@ -684,7 +739,7 @@ class LocalShareRepository(
     }
 
     private suspend fun sendEnvelopeWithRetry(envelope: ChatEnvelope) {
-        repeat(3) { attempt ->
+        for (attempt in 0 until 3) {
             val session = wsSession
             if (session != null) {
                 val success = runCatching {
@@ -982,3 +1037,6 @@ class LocalShareRepository(
         }
     }
 }
+
+
+

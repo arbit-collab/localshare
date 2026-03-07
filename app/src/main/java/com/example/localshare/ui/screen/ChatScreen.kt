@@ -108,6 +108,7 @@ fun ChatScreen(
 
     var showEndDialog by remember { mutableStateOf(false) }
     var removedByHostPrompt by remember { mutableStateOf(false) }
+    var sessionEndedPrompt by remember { mutableStateOf(false) }
     var endingSession by remember { mutableStateOf(false) }
     var reactionTarget by remember { mutableStateOf<ChatItem.TextMessage?>(null) }
     var messageActionTarget by remember { mutableStateOf<ChatItem.TextMessage?>(null) }
@@ -277,6 +278,19 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        vm.sessionEndedEvents.collect {
+            sessionEndedPrompt = true
+            runCatching { ringtone?.stop() }
+            inCall = false
+            outgoingRinging = false
+            incomingCallFrom = ""
+            activeCallPeer = ""
+            activeCallId = ""
+            liveCallEngine.stopCall()
+        }
+    }
+
     val chatItems = remember(messages, files, sessionName) {
         buildList<ChatItem> {
             messages.forEach { m ->
@@ -377,6 +391,20 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(onClick = {
                     removedByHostPrompt = false
+                    onBack()
+                }) { Text("OK") }
+            }
+        )
+    }
+
+    if (sessionEndedPrompt) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Session ended") },
+            text = { Text("Host ended the session") },
+            confirmButton = {
+                TextButton(onClick = {
+                    sessionEndedPrompt = false
                     onBack()
                 }) { Text("OK") }
             }
@@ -570,12 +598,17 @@ fun ChatScreen(
 
                         FileBubble(
                             item = item,
-                            onDownload = { vm.downloadFile(item.fileId) },
                             onSave = {
                                 pendingSaveFileId = item.fileId
                                 saveFileLauncher.launch(item.fileName)
                             },
-                            onLoadInline = { vm.prefetchInlineMedia(item.fileId) },
+                            onLoadInline = {
+                                vm.ensureInlineMedia(item.fileId) { localPath ->
+                                    if (localPath.isNullOrBlank()) {
+                                        Toast.makeText(context, "Preview failed", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
                             onPlay = {
                                 vm.ensureInlineMedia(item.fileId) { localPath ->
                                     if (localPath.isNullOrBlank()) {
@@ -956,7 +989,6 @@ private fun ChatBubble(
 @Composable
 private fun FileBubble(
     item: ChatItem.FileMessage,
-    onDownload: () -> Unit,
     onSave: () -> Unit,
     onLoadInline: () -> Unit,
     onPlay: () -> Unit
@@ -990,10 +1022,9 @@ private fun FileBubble(
                 }
 
                 Text("${item.sizeBytes} bytes", style = MaterialTheme.typography.labelSmall)
-                val hasLocalCopy = item.hasLocalCopy()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = if (hasLocalCopy) onSave else onDownload) {
-                        Text(if (hasLocalCopy) "Save" else "Download")
+                    TextButton(onClick = onSave) {
+                        Text("Save")
                     }
                 }
             }
@@ -1078,25 +1109,5 @@ private sealed class ChatItem {
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
