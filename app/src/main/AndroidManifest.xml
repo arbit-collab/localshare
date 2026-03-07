@@ -43,6 +43,11 @@
             android:enabled="true"
             android:exported="false" />
 
+        <receiver
+            android:name=".service.CallActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <service
             android:name=".service.HostForegroundService"
             android:enabled="true"

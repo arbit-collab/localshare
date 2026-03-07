@@ -18,6 +18,7 @@ import com.example.localshare.data.model.TransferDirection
 import com.example.localshare.data.model.TransferStatus
 import com.example.localshare.data.network.LocalApiClient
 import com.example.localshare.data.session.SessionStore
+import com.example.localshare.service.AppVisibilityTracker
 import com.example.localshare.service.ChatNotificationHelper
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.websocket.Frame
@@ -128,9 +129,21 @@ class LocalShareRepository(
         apiClient.configure(baseUrl = baseUrl, token = token, name = deviceName)
 
         val joinCheck = runCatching {
-            apiClient.checkJoinAllowed(deviceName)
-        }.getOrElse {
-            return "Unable to reach host. Connect to same hotspot and try again."
+            var lastError: Throwable? = null
+            repeat(4) { attempt ->
+                val result = runCatching { apiClient.checkJoinAllowed(deviceName) }
+                if (result.isSuccess) return@runCatching result.getOrThrow()
+                lastError = result.exceptionOrNull()
+                if (attempt < 3) delay(500L * (attempt + 1))
+            }
+            throw (lastError ?: IllegalStateException("Join check failed"))
+        }.getOrElse { err ->
+            val raw = err.message.orEmpty()
+            return if (raw.contains("401")) {
+                "Invalid pair token. Use the same token on host and joiner."
+            } else {
+                "Unable to reach host. Verify hotspot + host IP, then try again."
+            }
         }
 
         if (!joinCheck.allowed) {
@@ -264,8 +277,10 @@ class LocalShareRepository(
                 }.getOrDefault(false)
                 if (sent) return
             }
-            if (attempt < 2) delay(120)
+            if (attempt < 2) delay(200)
         }
+
+        runCatching { apiClient.sendCallFrameOnce(frame) }
     }
 
     suspend fun sendNote(jsonPayload: String, sender: String) {
@@ -296,6 +311,11 @@ class LocalShareRepository(
         )
     }
 
+    suspend fun uploadFiles(uris: List<Uri>, targetDevice: String) {
+        uris.forEach { uri ->
+            runCatching { uploadFile(uri, targetDevice) }
+        }
+    }
     suspend fun uploadFile(uri: Uri, targetDevice: String) {
         val transferId = UUID.randomUUID().toString()
         val fileNameGuess = uri.lastPathSegment ?: "upload"
@@ -400,7 +420,7 @@ class LocalShareRepository(
     suspend fun downloadFile(fileId: String) {
         val meta = db.fileDao().getById(fileId) ?: return
         val transferId = UUID.randomUUID().toString()
-        val target = File(File(context.filesDir, "downloads").apply { mkdirs() }, meta.fileName)
+        val target = File(File(context.filesDir, "downloads").apply { mkdirs() }, sanitizeFileName(meta.fileName, meta.id))
         val startedAt = System.currentTimeMillis()
 
         db.transferDao().upsert(
@@ -506,9 +526,7 @@ class LocalShareRepository(
 
     suspend fun saveFileToSaf(fileId: String, destinationUri: Uri): Boolean = withContext(Dispatchers.IO) {
         val entity = db.fileDao().getById(fileId) ?: return@withContext false
-        if (entity.storedPath.isBlank()) return@withContext false
-        val source = File(entity.storedPath)
-        if (!source.exists()) return@withContext false
+        val source = resolveLocalSourceForSave(entity) ?: return@withContext false
 
         context.contentResolver.openOutputStream(destinationUri, "w")?.use { output ->
             source.inputStream().use { input ->
@@ -516,6 +534,15 @@ class LocalShareRepository(
             }
             true
         } ?: false
+    }
+
+    suspend fun removePeer(peerId: String): Boolean {
+        if (peerId.isBlank()) return false
+        val ok = apiClient.removePeer(peerId)
+        if (ok) {
+            _peers.value = _peers.value.filterNot { it.id == peerId }
+        }
+        return ok
     }
 
     fun close() {
@@ -568,6 +595,18 @@ class LocalShareRepository(
 
                             val isForMe = callFrame.targetDevice.isBlank() || callFrame.targetDevice == selfDeviceName
                             if (callFrame.sender != selfDeviceName && isForMe) {
+                                when (callFrame.type) {
+                                    "ring" -> {
+                                        if (!AppVisibilityTracker.isAppInForeground()) {
+                                            notifications.notifyIncomingCall(
+                                                caller = callFrame.sender,
+                                                callId = callFrame.callId,
+                                                roomId = currentRoomId.value
+                                            )
+                                        }
+                                    }
+                                    "accept", "reject", "end" -> notifications.cancelIncomingCallNotification()
+                                }
                                 _incomingCallFrames.tryEmit(callFrame)
                             }
                         }
@@ -800,6 +839,7 @@ class LocalShareRepository(
 
         wsSession = null
         callWsSession = null
+        notifications.cancelIncomingCallNotification()
 
         if (clearConnection) {
             _connection.value = null
@@ -833,6 +873,17 @@ class LocalShareRepository(
         }
     }
 
+
+    private fun sanitizeFileName(fileName: String, fallbackId: String): String {
+        val cleaned = fileName
+            .trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim('.')
+            .ifBlank { "file_$fallbackId" }
+        return cleaned.take(120)
+    }
+
     private fun mediaExtension(fileName: String, mimeType: String): String {
         val extFromName = fileName.substringAfterLast('.', "").lowercase(Locale.US)
         if (extFromName.isNotBlank()) return extFromName
@@ -841,6 +892,29 @@ class LocalShareRepository(
         if (!extFromMime.isNullOrBlank()) return extFromMime.lowercase(Locale.US)
 
         return "bin"
+    }
+
+    private suspend fun resolveLocalSourceForSave(entity: FileEntity): File? {
+        val existing = entity.storedPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (existing != null && existing.exists() && existing.length() > 0L) {
+            return existing
+        }
+
+        val extension = mediaExtension(entity.fileName, entity.mimeType)
+        val cacheDir = File(context.cacheDir, "saf_exports").apply { mkdirs() }
+        val downloaded = File(
+            cacheDir,
+            if (extension.isBlank()) entity.id else "${entity.id}.$extension"
+        )
+
+        val ok = runCatching {
+            apiClient.downloadFile(entity.id, downloaded) { _, _ -> }
+            downloaded.exists() && downloaded.length() > 0L
+        }.getOrDefault(false)
+        if (!ok) return null
+
+        db.fileDao().insert(entity.copy(storedPath = downloaded.absolutePath))
+        return downloaded
     }
 
     private fun isInlineMedia(fileName: String, mimeType: String): Boolean {
@@ -877,6 +951,15 @@ class LocalShareRepository(
         }
     }
 }
+
+
+
+
+
+
+
+
+
 
 
 

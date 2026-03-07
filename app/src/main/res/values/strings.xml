@@ -1,12 +1,17 @@
 <resources>
-    <string name="app_name">LocalShare</string>
-    <string name="host_notification_title">Local Share is hosting</string>
-    <string name="host_notification_text">Server running on local hotspot network</string>
-    <string name="notification_channel_name">LocalShare Hosting</string>
-    <string name="chat_notification_channel_name">LocalShare Messages</string>
-    <string name="chat_notification_channel_desc">Incoming chat and file notifications</string>
-    <string name="chat_notification_new_message">New message</string>
-    <string name="chat_notification_file_template">Shared file: %1$s</string>
-    <string name="notification_reply">Reply</string>
-    <string name="notification_reply_hint">Type a reply</string>
+  <string name="app_name">LocalShare</string>
+  <string name="host_notification_title">Local Share is hosting</string>
+  <string name="host_notification_text">Server running on local hotspot network</string>
+  <string name="notification_channel_name">LocalShare Hosting</string>
+  <string name="chat_notification_channel_name">LocalShare Messages</string>
+  <string name="chat_notification_channel_desc">Incoming chat and file notifications</string>
+  <string name="chat_notification_new_message">New message</string>
+  <string name="chat_notification_file_template">Shared file: %1$s</string>
+  <string name="notification_reply">Reply</string>
+  <string name="notification_reply_hint">Type a reply</string>
+  <string name="call_notification_channel_name">LocalShare Calls</string>
+  <string name="call_notification_channel_desc">Incoming call notifications with quick actions</string>
+  <string name="chat_notification_incoming_call">Incoming call</string>
+  <string name="call_accept">Accept</string>
+  <string name="call_reject">Reject</string>
 </resources>

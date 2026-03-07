@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LocalShare Web</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <h1>LocalShare Web</h1>
+      <span id="status" class="status offline">Offline</span>
+    </header>
+
+    <section class="connect" id="connectPanel">
+      <div class="row">
+        <label for="baseUrl">Host URL</label>
+        <input id="baseUrl" type="text" />
+      </div>
+      <div class="row">
+        <label for="pairToken">Pair Token</label>
+        <input id="pairToken" type="text" placeholder="Enter host token" />
+      </div>
+      <div class="row">
+        <label for="deviceName">Name</label>
+        <input id="deviceName" type="text" placeholder="Your name" />
+      </div>
+      <div class="row actions">
+        <button id="connectBtn">Connect</button>
+        <button id="disconnectBtn" class="secondary">Disconnect</button>
+      </div>
+    </section>
+
+    <section class="chat" id="chatPanel">
+      <div class="toolbar">
+        <label for="targetSelect">Send to</label>
+        <select id="targetSelect">
+          <option value="">All</option>
+        </select>
+        <button id="refreshPeersBtn" class="secondary">Refresh peers</button>
+      </div>
+
+      <div id="messages" class="messages"></div>
+
+      <div id="voiceDraft" class="voice-draft hidden">
+        <audio id="voiceDraftAudio" controls></audio>
+        <button id="voiceSendBtn">Send voice</button>
+        <button id="voiceRetakeBtn" class="secondary">Retake</button>
+      </div>
+
+      <div class="composer">
+        <input id="messageInput" type="text" placeholder="Type message" />
+        <button id="sendBtn">Send</button>
+      </div>
+
+      <div class="attach">
+        <button id="pickFileBtn" class="secondary">File</button>
+        <button id="pickPhotoBtn" class="secondary">Photo</button>
+        <button id="pickCameraBtn" class="secondary">Camera</button>
+        <button id="recordVoiceBtn" class="secondary">Record voice</button>
+        <input id="fileInput" type="file" class="hidden" />
+        <input id="photoInput" type="file" accept="image/*" class="hidden" />
+        <input id="cameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+      </div>
+    </section>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

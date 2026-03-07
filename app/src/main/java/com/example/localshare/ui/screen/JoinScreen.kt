@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.localshare.data.session.AppDefaults
 import com.example.localshare.ui.LocalShareViewModel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -40,11 +42,18 @@ fun JoinScreen(
     val suggestions by vm.suggestedIps.collectAsStateWithLifecycleSafe()
     val sessionName by vm.sessionName.collectAsStateWithLifecycleSafe()
 
-    var ip by rememberSaveable { mutableStateOf("192.168.43.1") }
-    var port by rememberSaveable { mutableStateOf("8080") }
-    var token by rememberSaveable { mutableStateOf("") }
+    var ip by rememberSaveable { mutableStateOf(AppDefaults.DEFAULT_HOST_IP) }
+    var ipEdited by rememberSaveable { mutableStateOf(false) }
+    var port by rememberSaveable { mutableStateOf(AppDefaults.DEFAULT_PORT.toString()) }
+    val pairToken = AppDefaults.DEFAULT_PAIR_TOKEN
     var pairingText by rememberSaveable { mutableStateOf("") }
     var connecting by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(suggestions, ipEdited) {
+        if (!ipEdited && suggestions.isNotEmpty()) {
+            ip = suggestions.first()
+        }
+    }
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val content = result.contents ?: return@rememberLauncherForActivityResult
@@ -52,7 +61,7 @@ fun JoinScreen(
         if (parsed != null) {
             ip = parsed.baseUrl.removePrefix("http://").substringBefore(':')
             port = parsed.port.toString()
-            token = parsed.token
+            ipEdited = true
         } else {
             pairingText = content
         }
@@ -70,7 +79,7 @@ fun JoinScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Your name: $sessionName", fontWeight = FontWeight.SemiBold)
-                Text("Connect only after this phone joins the same hotspot as host.")
+                Text("Join the same hotspot as host, enter host IP, then connect.")
             }
         }
 
@@ -94,7 +103,7 @@ fun JoinScreen(
 
         OutlinedTextField(
             value = ip,
-            onValueChange = { ip = it },
+            onValueChange = { ip = it; ipEdited = true },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Host IP") }
         )
@@ -107,39 +116,70 @@ fun JoinScreen(
         )
 
         OutlinedTextField(
-            value = token,
-            onValueChange = { token = it },
+            value = pairToken,
+            onValueChange = {},
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Pair token") }
+            label = { Text("Pair token (common)") },
+            readOnly = true
         )
 
         Button(
             onClick = {
                 val hostIp = ip.trim()
-                if (!vm.isSameNetworkAsHost(hostIp)) {
-                    Toast.makeText(
-                        context,
-                        "Join failed: connect this phone to the same hotspot LAN as host",
-                        Toast.LENGTH_LONG
-                    ).show()
+                if (hostIp.isBlank()) {
+                    Toast.makeText(context, "Enter host IP", Toast.LENGTH_SHORT).show()
                     return@Button
                 }
 
-                val cleanPort = port.toIntOrNull() ?: 8080
-                val baseUrl = "http://$hostIp:$cleanPort"
+                if (!vm.isSameNetworkAsHost(hostIp)) {
+                    Toast.makeText(
+                        context,
+                        "Could not verify same subnet. Trying connection anyway.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                val cleanPort = port.toIntOrNull() ?: AppDefaults.DEFAULT_PORT
                 connecting = true
-                vm.connectToHost(baseUrl = baseUrl, token = token.trim()) { ok, error ->
-                    connecting = false
-                    if (ok) {
-                        onConnected()
-                    } else {
+
+                val candidateIps = linkedSetOf<String>().apply {
+                    add(hostIp)
+                    if (!ipEdited) suggestions.forEach { add(it) }
+                }.filter { it.isNotBlank() }
+
+                fun attemptConnect(index: Int, lastError: String) {
+                    if (index >= candidateIps.size || index >= 4) {
+                        connecting = false
                         Toast.makeText(
                             context,
-                            if (error.isBlank()) "Could not connect" else error,
+                            if (lastError.isBlank()) "Could not connect" else lastError,
                             Toast.LENGTH_LONG
                         ).show()
+                        return
+                    }
+
+                    val tryBaseUrl = "http://${candidateIps[index]}:$cleanPort"
+                    vm.connectToHost(baseUrl = tryBaseUrl, token = pairToken) { ok, error ->
+                        if (ok) {
+                            connecting = false
+                            onConnected()
+                        } else {
+                            val canRetry = !ipEdited && index + 1 < candidateIps.size
+                            if (canRetry) {
+                                attemptConnect(index + 1, error)
+                            } else {
+                                connecting = false
+                                Toast.makeText(
+                                    context,
+                                    if (error.isBlank()) "Could not connect" else error,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                     }
                 }
+
+                attemptConnect(index = 0, lastError = "")
             },
             modifier = Modifier.fillMaxWidth(),
             enabled = !connecting
@@ -162,7 +202,7 @@ fun JoinScreen(
                     vm.parsePairingPayload(pairingText)?.let { p ->
                         ip = p.baseUrl.removePrefix("http://").substringBefore(':')
                         port = p.port.toString()
-                        token = p.token
+                        ipEdited = true
                     }
                 }
             ) {
@@ -174,7 +214,13 @@ fun JoinScreen(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Suggested host IPs", fontWeight = FontWeight.SemiBold)
                 suggestions.forEach { candidate ->
-                    Text(text = candidate, modifier = Modifier.clickable { ip = candidate })
+                    Text(
+                        text = candidate,
+                        modifier = Modifier.clickable {
+                            ip = candidate
+                            ipEdited = true
+                        }
+                    )
                 }
             }
         }

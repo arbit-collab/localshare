@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -21,6 +22,10 @@ class LiveCallEngine {
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var captureJob: Job? = null
+    private var playbackJob: Job? = null
+
+    private val playbackLock = Any()
+    private val playbackQueue = ArrayDeque<ByteArray>()
 
     private var audioManager: AudioManager? = null
     private var previousMode: Int = AudioManager.MODE_NORMAL
@@ -30,6 +35,9 @@ class LiveCallEngine {
     private val channelIn = AudioFormat.CHANNEL_IN_MONO
     private val channelOut = AudioFormat.CHANNEL_OUT_MONO
     private val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+    // 24 x 20ms ~= 480ms max buffered audio before we start dropping old chunks.
+    private val maxQueuedChunks = 24
 
     fun startCapture(context: Context, onChunk: (ByteArray) -> Unit) {
         stopCapture()
@@ -56,9 +64,11 @@ class LiveCallEngine {
         captureJob = scope.launch {
             val chunk = ByteArray(640)
             while (isActive) {
-                val read = record.read(chunk, 0, chunk.size)
+                val read = runCatching { record.read(chunk, 0, chunk.size) }.getOrDefault(-1)
                 if (read > 0) {
                     onChunk(if (read == chunk.size) chunk.copyOf() else chunk.copyOf(read))
+                } else {
+                    delay(10)
                 }
             }
         }
@@ -76,23 +86,77 @@ class LiveCallEngine {
     }
 
     fun playChunk(chunk: ByteArray) {
-        val track = ensureTrack()
-        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-            track.play()
+        if (chunk.isEmpty()) return
+
+        synchronized(playbackLock) {
+            while (playbackQueue.size >= maxQueuedChunks) {
+                playbackQueue.removeFirstOrNull()
+            }
+            playbackQueue.addLast(chunk.copyOf())
         }
-        track.write(chunk, 0, chunk.size)
+
+        startPlaybackLoop()
+    }
+
+    fun stopCall() {
+        stopCapture()
+
+        synchronized(playbackLock) {
+            playbackQueue.clear()
+        }
+
+        playbackJob?.cancel()
+        playbackJob = null
+
+        runCatching { audioTrack?.pause() }
+        runCatching { audioTrack?.flush() }
     }
 
     fun release() {
-        stopCapture()
+        stopCall()
         runCatching { audioTrack?.stop() }
         runCatching { audioTrack?.release() }
         audioTrack = null
         scope.cancel()
     }
 
+    private fun startPlaybackLoop() {
+        if (playbackJob?.isActive == true) return
+
+        playbackJob = scope.launch {
+            while (isActive) {
+                val next = synchronized(playbackLock) {
+                    if (playbackQueue.isEmpty()) null else playbackQueue.removeFirst()
+                }
+
+                if (next == null) {
+                    delay(8)
+                    continue
+                }
+
+                val track = runCatching { ensureTrack() }.getOrNull() ?: continue
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { track.play() }
+                }
+
+                var offset = 0
+                while (offset < next.size && isActive) {
+                    val written = runCatching {
+                        track.write(next, offset, next.size - offset, AudioTrack.WRITE_BLOCKING)
+                    }.getOrDefault(-1)
+                    if (written <= 0) break
+                    offset += written
+                }
+            }
+        }
+    }
+
     private fun ensureTrack(): AudioTrack {
-        audioTrack?.let { return it }
+        audioTrack?.let {
+            if (it.state == AudioTrack.STATE_INITIALIZED) return it
+            runCatching { it.release() }
+            audioTrack = null
+        }
 
         val minBuffer = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding).coerceAtLeast(4096)
         val track = AudioTrack(

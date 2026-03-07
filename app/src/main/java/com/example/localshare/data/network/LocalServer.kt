@@ -10,6 +10,7 @@ import com.example.localshare.data.model.FileMetaDto
 import com.example.localshare.data.model.JoinCheckDto
 import com.example.localshare.data.model.NotePayload
 import com.example.localshare.data.model.PeerDto
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.PartData
@@ -28,7 +29,9 @@ import io.ktor.server.request.receive
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondFile
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
@@ -50,6 +53,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.URLDecoder
 import java.util.ArrayDeque
 import java.util.UUID
@@ -107,7 +111,39 @@ class LocalServer(
         install(ContentNegotiation) { json(json) }
         install(WebSockets)
 
-        routing {
+                routing {
+            get("/") {
+                call.respondRedirect("/web")
+            }
+
+            get("/web") {
+                call.respondWebAsset("index.html", ContentType.Text.Html)
+            }
+
+            get("/web/{path...}") {
+                val rawPath = call.parameters.getAll("path")
+                    ?.joinToString("/")
+                    ?.trim()
+                    .orEmpty()
+                val filePath = rawPath.ifBlank { "index.html" }
+                if (filePath.contains("..")) {
+                    call.respond(HttpStatusCode.BadRequest, "Invalid path")
+                    return@get
+                }
+
+                val contentType = when (filePath.substringAfterLast('.', "").lowercase()) {
+                    "js" -> ContentType.Application.JavaScript
+                    "css" -> ContentType.Text.CSS
+                    "json" -> ContentType.Application.Json
+                    "html" -> ContentType.Text.Html
+                    "png" -> ContentType.Image.PNG
+                    "jpg", "jpeg" -> ContentType.Image.JPEG
+                    "svg" -> ContentType.Image.SVG
+                    else -> ContentType.Application.OctetStream
+                }
+                call.respondWebAsset(filePath, contentType)
+            }
+
             get("/health") {
                 call.respond(mapOf("ok" to true))
             }
@@ -139,6 +175,28 @@ class LocalServer(
                 }
                 pruneClosedChatPeers()
                 call.respond(_peers.value)
+            }
+
+            post("/peers/{id}/remove") {
+                if (!call.isAuthorized(pairingToken)) {
+                    call.respond(HttpStatusCode.Unauthorized, "Invalid token")
+                    return@post
+                }
+
+                val requester = call.request.header("X-DEVICE-NAME").orEmpty()
+                if (requester != hostDeviceName) {
+                    call.respond(HttpStatusCode.Forbidden, "Only host can remove peers")
+                    return@post
+                }
+
+                val id = call.parameters["id"].orEmpty()
+                if (id.isBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, "Missing peer id")
+                    return@post
+                }
+
+                val removed = removePeerById(id)
+                call.respond(mapOf("ok" to removed))
             }
 
             get("/messages") {
@@ -441,6 +499,20 @@ class LocalServer(
         }
     }
 
+        private suspend fun io.ktor.server.application.ApplicationCall.respondWebAsset(
+        relativePath: String,
+        contentType: ContentType
+    ) {
+        val fullPath = "web/$relativePath"
+        val bytes = try {
+            context.assets.open(fullPath).use { it.readBytes() }
+        } catch (_: FileNotFoundException) {
+            respond(HttpStatusCode.NotFound, "Not found")
+            return
+        }
+        respondBytes(bytes = bytes, contentType = contentType)
+    }
+
     private fun io.ktor.server.application.ApplicationCall.isAuthorized(expectedToken: String): Boolean {
         val headerToken = request.header("X-PAIR-TOKEN").orEmpty()
         return headerToken == expectedToken
@@ -449,7 +521,7 @@ class LocalServer(
     private suspend fun registerChatPeer(id: String, deviceName: String, session: WebSocketSession) {
         socketMutex.withLock {
             val duplicateIds = sockets.values
-                .filter { it.deviceName == deviceName }
+                .filter { it.deviceName == deviceName && deviceName != hostDeviceName }
                 .map { it.id }
 
             duplicateIds.forEach { duplicateId ->
@@ -481,7 +553,7 @@ class LocalServer(
     private suspend fun registerCallPeer(id: String, deviceName: String, session: WebSocketSession) {
         callSocketMutex.withLock {
             val duplicateIds = callSockets.values
-                .filter { it.deviceName == deviceName }
+                .filter { it.deviceName == deviceName && deviceName != hostDeviceName }
                 .map { it.id }
 
             duplicateIds.forEach { duplicateId ->
@@ -502,6 +574,32 @@ class LocalServer(
         callSocketMutex.withLock {
             callSockets.remove(id)
         }
+    }
+
+    private suspend fun removePeerById(peerId: String): Boolean {
+        val removedPeer = socketMutex.withLock {
+            val removed = sockets.remove(peerId)
+            _peers.value = sockets.values.map { PeerDto(it.id, it.deviceName, it.connectedAt) }
+            removed
+        } ?: return false
+
+        runCatching { removedPeer.session.close(CloseReason(CloseReason.Codes.NORMAL, "Removed by host")) }
+
+        callSocketMutex.withLock {
+            val toRemove = callSockets.values
+                .filter { it.deviceName == removedPeer.deviceName }
+                .map { it.id }
+            toRemove.forEach { callId ->
+                val callPeer = callSockets.remove(callId)
+                if (callPeer != null) {
+                    runCatching {
+                        callPeer.session.close(CloseReason(CloseReason.Codes.NORMAL, "Removed by host"))
+                    }
+                }
+            }
+        }
+
+        return true
     }
 
     private suspend fun broadcastChat(envelope: ChatEnvelope) {
@@ -595,6 +693,11 @@ class LocalServer(
         val session: WebSocketSession
     )
 }
+
+
+
+
+
 
 
 

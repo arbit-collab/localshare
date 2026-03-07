@@ -139,12 +139,12 @@ fun ChatScreen(
         if (!granted) Toast.makeText(context, "Microphone permission is required", Toast.LENGTH_SHORT).show()
     }
 
-    val pickFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.uploadFile(uri, selectedTarget)
+    val pickFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.uploadFiles(uris, selectedTarget)
     }
 
-    val pickPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.uploadFile(uri, selectedTarget)
+    val pickPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.uploadFiles(uris, selectedTarget)
     }
 
     val takeCameraPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
@@ -164,11 +164,23 @@ fun ChatScreen(
         }
     }
 
-    val peerNames = remember(peers, sessionName) {
-        peers.map { it.deviceName }
-            .filter { it.isNotBlank() && it != sessionName }
+    val hostPeerId = remember(peers, sessionName) {
+        peers.filter { it.deviceName == sessionName }
+            .minByOrNull { it.connectedAt }
+            ?.id
+            .orEmpty()
+    }
+
+    val peerNames = remember(peers, hostPeerId) {
+        peers.filter { it.id != hostPeerId }
+            .map { it.deviceName }
+            .filter { it.isNotBlank() }
             .distinct()
             .sorted()
+    }
+
+    val hasRemotePeers = remember(peers, hostPeerId) {
+        peers.any { it.id != hostPeerId }
     }
 
     BackHandler { onBack() }
@@ -193,7 +205,7 @@ fun ChatScreen(
                 }
             }
         } else {
-            liveCallEngine.stopCapture()
+            liveCallEngine.stopCall()
         }
     }
 
@@ -219,6 +231,7 @@ fun ChatScreen(
                     if (frame.sender == activeCallPeer && frame.callId == activeCallId) {
                         outgoingRinging = false
                         inCall = false
+                        incomingCallFrom = ""
                         activeCallPeer = ""
                         activeCallId = ""
                         runCatching { ringtone?.stop() }
@@ -363,7 +376,7 @@ fun ChatScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F").forEach { emoji ->
                         TextButton(onClick = {
-                            if (peerNames.isEmpty()) {
+                            if (!hasRemotePeers) {
                                 Toast.makeText(context, "No people available to sync reaction", Toast.LENGTH_SHORT).show()
                             } else {
                                 val targetDevice = if (target.receiver.isBlank()) "" else if (target.outgoing) target.receiver else target.sender
@@ -412,7 +425,7 @@ fun ChatScreen(
                             runCatching { ringtone?.stop() }
                         }
                         else -> {
-                            if (peerNames.isEmpty()) {
+                            if (!hasRemotePeers) {
                                 Toast.makeText(context, "No people available to call", Toast.LENGTH_SHORT).show()
                             } else if (selectedTarget.isBlank()) {
                                 Toast.makeText(context, "Select a person before calling", Toast.LENGTH_SHORT).show()
@@ -548,7 +561,7 @@ fun ChatScreen(
                             text = { Text("Camera") },
                             onClick = {
                                 showAttachMenu = false
-                                if (peerNames.isEmpty()) {
+                                if (!hasRemotePeers) {
                                     Toast.makeText(context, "No people are available to receive photos", Toast.LENGTH_SHORT).show()
                                 } else {
                                     takeCameraPhotoLauncher.launch(null)
@@ -559,7 +572,7 @@ fun ChatScreen(
                             text = { Text("Photo") },
                             onClick = {
                                 showAttachMenu = false
-                                if (peerNames.isEmpty()) {
+                                if (!hasRemotePeers) {
                                     Toast.makeText(context, "No people are available to receive photos", Toast.LENGTH_SHORT).show()
                                 } else {
                                     pickPhotoLauncher.launch(arrayOf("image/*"))
@@ -570,7 +583,7 @@ fun ChatScreen(
                             text = { Text("File") },
                             onClick = {
                                 showAttachMenu = false
-                                if (peerNames.isEmpty()) {
+                                if (!hasRemotePeers) {
                                     Toast.makeText(context, "No people are available to receive files", Toast.LENGTH_SHORT).show()
                                 } else {
                                     pickFileLauncher.launch(arrayOf("*/*"))
@@ -600,7 +613,7 @@ fun ChatScreen(
                         voiceDraftFile = file
                         voiceDraftDurationMs = duration
                     } else {
-                        if (peerNames.isEmpty()) {
+                        if (!hasRemotePeers) {
                             Toast.makeText(context, "No people are available to receive voice messages", Toast.LENGTH_SHORT).show()
                             return@Button
                         }
@@ -636,7 +649,7 @@ fun ChatScreen(
                 )
 
                 Button(onClick = {
-                    if (peerNames.isEmpty()) {
+                    if (!hasRemotePeers) {
                         Toast.makeText(context, "No people are available to receive messages", Toast.LENGTH_SHORT).show()
                         return@Button
                     }
@@ -842,9 +855,11 @@ private fun FileBubble(
                 }
 
                 Text("${item.sizeBytes} bytes", style = MaterialTheme.typography.labelSmall)
+                val hasLocalCopy = item.hasLocalCopy()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!item.hasLocalCopy()) TextButton(onClick = onDownload) { Text("Download") }
-                    TextButton(onClick = onSave) { Text("Save") }
+                    TextButton(onClick = if (hasLocalCopy) onSave else onDownload) {
+                        Text(if (hasLocalCopy) "Save" else "Download")
+                    }
                 }
             }
         }
@@ -928,17 +943,6 @@ private sealed class ChatItem {
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
 
 
 

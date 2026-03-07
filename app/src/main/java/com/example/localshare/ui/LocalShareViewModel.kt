@@ -97,6 +97,12 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun removePeer(peerId: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            onResult(repository.removePeer(peerId))
+        }
+    }
+
     fun endSession(saveCopy: Boolean, onDone: (String?) -> Unit) {
         viewModelScope.launch {
             val savedAt = repository.endSession(saveCopy)
@@ -182,6 +188,12 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
             repository.uploadFile(uri, targetDevice)
         }
     }
+    fun uploadFiles(uris: List<Uri>, targetDevice: String) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            repository.uploadFiles(uris, targetDevice)
+        }
+    }
 
     fun downloadFile(fileId: String) {
         viewModelScope.launch {
@@ -245,3 +257,5 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         repository.close()
     }
 }
+
+

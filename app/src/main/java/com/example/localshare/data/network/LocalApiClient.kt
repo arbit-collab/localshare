@@ -36,6 +36,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readAvailable
 import io.ktor.websocket.Frame
+import io.ktor.websocket.close
 import io.ktor.websocket.send
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,6 +81,18 @@ class LocalApiClient(
             url("${conn.baseUrl}/peers")
             header("X-PAIR-TOKEN", conn.token)
         }.body()
+    }
+
+    suspend fun removePeer(peerId: String): Boolean {
+        val conn = requireConnection()
+        return runCatching {
+            val response = client.post {
+                url("${conn.baseUrl}/peers/$peerId/remove")
+                header("X-PAIR-TOKEN", conn.token)
+                header("X-DEVICE-NAME", deviceName)
+            }.body<Map<String, Boolean>>()
+            response["ok"] == true
+        }.getOrDefault(false)
     }
 
     suspend fun getMessages(since: Long): List<ChatEnvelope> {
@@ -160,33 +173,55 @@ class LocalApiClient(
         val conn = requireConnection()
         target.parentFile?.mkdirs()
 
-        val existing = if (target.exists()) target.length() else 0L
-        val statement: HttpStatement = client.prepareGet("${conn.baseUrl}/files/$fileId") {
-            header("X-PAIR-TOKEN", conn.token)
-            header("X-DEVICE-NAME", deviceName)
-            if (existing > 0) header(HttpHeaders.Range, "bytes=$existing-")
-        }
-
-        statement.execute { response ->
-            if (response.status != HttpStatusCode.OK && response.status != HttpStatusCode.PartialContent) {
-                error("Download failed: ${response.status}")
+        var retriedFresh = false
+        while (true) {
+            val existing = if (target.exists()) target.length() else 0L
+            val statement: HttpStatement = client.prepareGet("${conn.baseUrl}/files/$fileId") {
+                header("X-PAIR-TOKEN", conn.token)
+                header("X-DEVICE-NAME", deviceName)
+                if (existing > 0) header(HttpHeaders.Range, "bytes=$existing-")
             }
 
-            val channel = response.bodyAsChannel()
-            val headerLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1L
-            val total = if (headerLen <= 0L) -1L else headerLen + existing
+            var retryFromScratch = false
 
-            FileOutputStream(target, existing > 0).use { output ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var received = existing
-                while (!channel.isClosedForRead) {
-                    val read = channel.readAvailable(buffer, 0, buffer.size)
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                    received += read
-                    onProgress(received, total)
+            statement.execute { response ->
+                if (response.status == HttpStatusCode.RequestedRangeNotSatisfiable && existing > 0L) {
+                    retryFromScratch = true
+                    return@execute
+                }
+
+                if (response.status != HttpStatusCode.OK && response.status != HttpStatusCode.PartialContent) {
+                    error("Download failed: ${response.status}")
+                }
+
+                val isPartial = response.status == HttpStatusCode.PartialContent
+                val append = isPartial && existing > 0
+                val baseReceived = if (append) existing else 0L
+                val headerLen = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1L
+                val total = when {
+                    headerLen <= 0L -> -1L
+                    append -> headerLen + existing
+                    else -> headerLen
+                }
+
+                val channel = response.bodyAsChannel()
+                FileOutputStream(target, append).use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var received = baseReceived
+                    while (!channel.isClosedForRead) {
+                        val read = channel.readAvailable(buffer, 0, buffer.size)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        received += read
+                        onProgress(received, total)
+                    }
                 }
             }
+
+            if (!retryFromScratch) break
+            if (retriedFresh) error("Download failed: invalid range state")
+            retriedFresh = true
+            runCatching { if (target.exists()) target.delete() }
         }
     }
 
@@ -241,6 +276,15 @@ class LocalApiClient(
     suspend fun sendCallFrame(session: DefaultClientWebSocketSession, frame: CallFrame) {
         val payload = json.encodeToString(frame)
         session.send(Frame.Text(payload))
+    }
+
+    suspend fun sendCallFrameOnce(frame: CallFrame) {
+        val session = openCallSession()
+        try {
+            sendCallFrame(session, frame)
+        } finally {
+            runCatching { session.close() }
+        }
     }
 
     fun close() {
@@ -304,3 +348,5 @@ class LocalApiClient(
         return pairingInfo ?: error("Client not configured")
     }
 }
+
+

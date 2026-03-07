@@ -41,8 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.localshare.data.network.QrCodeUtils
+import com.example.localshare.data.session.AppDefaults
 import com.example.localshare.ui.LocalShareViewModel
-import java.util.UUID
 
 @Composable
 fun HostScreen(
@@ -56,15 +56,22 @@ fun HostScreen(
     val sessionName by vm.sessionName.collectAsStateWithLifecycleSafe()
     val connection by vm.connection.collectAsStateWithLifecycleSafe()
 
-    var portText by rememberSaveable { mutableStateOf("8080") }
-    var token by rememberSaveable { mutableStateOf(UUID.randomUUID().toString().take(8)) }
+    var portText by rememberSaveable { mutableStateOf(AppDefaults.DEFAULT_PORT.toString()) }
+    val token = AppDefaults.DEFAULT_PAIR_TOKEN
     var maxPeersText by rememberSaveable { mutableStateOf("8") }
     var showHotspotPrompt by remember { mutableStateOf(false) }
 
     var showEndDialog by remember { mutableStateOf(false) }
     var endingSession by remember { mutableStateOf(false) }
+    var removingPeerId by remember { mutableStateOf("") }
 
-    val visibleJoiners = peers.filter { it.deviceName != sessionName }
+    val hostPeerId = remember(peers, sessionName) {
+        peers.filter { it.deviceName == sessionName }
+            .minByOrNull { it.connectedAt }
+            ?.id
+            .orEmpty()
+    }
+    val visibleJoiners = peers.filter { it.id != hostPeerId }
     val hasActiveSession = hostState.isHosting || connection != null
     val canOpenChat = visibleJoiners.isNotEmpty()
 
@@ -83,9 +90,9 @@ fun HostScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showHotspotPrompt = false
-                    val port = portText.toIntOrNull() ?: 8080
+                    val port = portText.toIntOrNull() ?: AppDefaults.DEFAULT_PORT
                     val maxPeers = (maxPeersText.toIntOrNull() ?: 8).coerceIn(1, 100)
-                    vm.startHosting(port = port, token = token.trim(), maxPeers = maxPeers)
+                    vm.startHosting(port = port, token = token.trim().ifBlank { AppDefaults.DEFAULT_PAIR_TOKEN }, maxPeers = maxPeers)
                 }) {
                     Text("Start Hosting")
                 }
@@ -179,10 +186,12 @@ fun HostScreen(
 
                 OutlinedTextField(
                     value = token,
-                    onValueChange = { token = it },
+                    onValueChange = {},
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Pair token") }
+                    label = { Text("Pair token (common)") },
+                    readOnly = true
                 )
+                Text("Use this same token on every device for manual join.", style = MaterialTheme.typography.bodySmall)
 
                 OutlinedTextField(
                     value = maxPeersText,
@@ -272,7 +281,31 @@ fun HostScreen(
                 if (visibleJoiners.isEmpty()) {
                     Text("No joiners connected yet")
                 } else {
-                    visibleJoiners.forEach { peer -> Text("- ${peer.deviceName}") }
+                    visibleJoiners.forEach { peer ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("- ${peer.deviceName}")
+                            TextButton(
+                                enabled = removingPeerId != peer.id,
+                                onClick = {
+                                    removingPeerId = peer.id
+                                    vm.removePeer(peer.id) { ok ->
+                                        removingPeerId = ""
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Removed ${peer.deviceName}" else "Failed to remove ${peer.deviceName}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            ) {
+                                Text(if (removingPeerId == peer.id) "Removing..." else "Remove")
+                            }
+                        }
+                    }
                 }
             }
         }

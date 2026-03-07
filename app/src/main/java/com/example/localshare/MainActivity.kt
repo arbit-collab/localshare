@@ -27,8 +27,8 @@ import com.example.localshare.ui.theme.LocalShareTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    private val startupPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
     private val pendingOpenRoom = MutableStateFlow<String?>(null)
@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
+        requestPermissionsOnFirstLaunch()
         consumeOpenChatIntent(intent)
 
         setContent {
@@ -74,20 +74,33 @@ class MainActivity : ComponentActivity() {
         pendingOpenRoom.value = room
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
+    private fun requestPermissionsOnFirstLaunch() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_PERMISSIONS_REQUESTED, false)) return
 
-        if (!granted) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val wanted = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            wanted += Manifest.permission.POST_NOTIFICATIONS
         }
+
+        val missing = wanted.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            startupPermissionsLauncher.launch(missing.toTypedArray())
+        }
+
+        prefs.edit().putBoolean(KEY_PERMISSIONS_REQUESTED, true).apply()
     }
 
     companion object {
         const val ACTION_OPEN_CHAT = "com.example.localshare.action.OPEN_CHAT"
         const val EXTRA_ROOM_ID = "extra_room_id"
+
+        private const val PREFS_NAME = "localshare_runtime_permissions"
+        private const val KEY_PERMISSIONS_REQUESTED = "permissions_requested"
     }
 }

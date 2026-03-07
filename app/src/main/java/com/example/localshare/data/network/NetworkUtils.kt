@@ -6,7 +6,6 @@ import android.os.Build
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
-import kotlin.math.max
 
 object NetworkUtils {
     fun deviceName(): String {
@@ -28,14 +27,14 @@ object NetworkUtils {
 
     fun suggestedHostIps(context: Context): List<String> {
         val result = linkedSetOf<String>()
-
-        privateLanCandidates().forEach { result += it.ip }
+        val localIps = allIpv4().toSet()
 
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val dhcp = wifiManager?.dhcpInfo
         if (dhcp != null && dhcp.gateway != 0) {
             val gateway = intToIp(dhcp.gateway)
-            result += gateway
+            if (gateway !in localIps) result += gateway
+
             val subnet = gateway.substringBeforeLast('.', "")
             if (subnet.isNotBlank()) {
                 result += "$subnet.1"
@@ -44,8 +43,8 @@ object NetworkUtils {
             }
         }
 
-        allIpv4().forEach { ip ->
-            val subnet = ip.substringBeforeLast('.', "")
+        privateLanCandidates().forEach { candidate ->
+            val subnet = candidate.ip.substringBeforeLast('.', "")
             if (subnet.isNotBlank()) {
                 result += "$subnet.1"
                 result += "$subnet.43"
@@ -58,7 +57,10 @@ object NetworkUtils {
         result += "10.0.0.1"
         result += "172.20.10.1"
 
-        return result.take(max(5, result.size)).toList()
+        // Show local addresses last; users usually need host/gateway first.
+        privateLanCandidates().forEach { candidate -> result += candidate.ip }
+
+        return result.filter { it.isNotBlank() }.take(20)
     }
 
     private fun privateLanCandidates(): List<InterfaceIp> {

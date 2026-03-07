@@ -24,7 +24,7 @@ class ChatNotificationHelper(
     private val history = ArrayDeque<HistoryEntry>()
 
     init {
-        createChannel()
+        createChannels()
     }
 
     fun notifyIncomingMessage(
@@ -52,6 +52,49 @@ class ChatNotificationHelper(
             preview = preview,
             replyTarget = sender
         )
+    }
+
+    fun notifyIncomingCall(caller: String, callId: String, roomId: String = "main") {
+        if (!canNotify()) return
+
+        val callerLabel = caller.ifBlank { appContext.getString(R.string.app_name) }
+        val text = appContext.getString(R.string.chat_notification_incoming_call)
+
+        val notification = NotificationCompat.Builder(appContext, CALL_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(callerLabel)
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(buildOpenAppIntent(roomId))
+            .addAction(
+                buildCallAction(
+                    action = CallActionReceiver.ACTION_ACCEPT_CALL,
+                    label = appContext.getString(R.string.call_accept),
+                    roomId = roomId,
+                    targetDevice = caller,
+                    callId = callId
+                )
+            )
+            .addAction(
+                buildCallAction(
+                    action = CallActionReceiver.ACTION_REJECT_CALL,
+                    label = appContext.getString(R.string.call_reject),
+                    roomId = roomId,
+                    targetDevice = caller,
+                    callId = callId
+                )
+            )
+            .build()
+
+        NotificationManagerCompat.from(appContext).notify(CALL_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelIncomingCallNotification() {
+        NotificationManagerCompat.from(appContext).cancel(CALL_NOTIFICATION_ID)
     }
 
     private fun notifyMerged(
@@ -119,6 +162,40 @@ class ChatNotificationHelper(
             .build()
     }
 
+    private fun buildCallAction(
+        action: String,
+        label: String,
+        roomId: String,
+        targetDevice: String,
+        callId: String
+    ): NotificationCompat.Action {
+        val intent = Intent(appContext, CallActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(CallActionReceiver.EXTRA_ROOM_ID, roomId)
+            putExtra(CallActionReceiver.EXTRA_TARGET_DEVICE, targetDevice)
+            putExtra(CallActionReceiver.EXTRA_CALL_ID, callId)
+        }
+
+        val pendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            ("$action|$roomId|$targetDevice|$callId").hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val icon = if (action == CallActionReceiver.ACTION_ACCEPT_CALL) {
+            android.R.drawable.ic_menu_call
+        } else {
+            android.R.drawable.ic_menu_close_clear_cancel
+        }
+
+        return NotificationCompat.Action.Builder(
+            icon,
+            label,
+            pendingIntent
+        ).build()
+    }
+
     private fun canNotify(): Boolean {
         if (!NotificationManagerCompat.from(appContext).areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -128,10 +205,11 @@ class ChatNotificationHelper(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun createChannel() {
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(
+
+        val chatChannel = NotificationChannel(
             CHAT_CHANNEL_ID,
             appContext.getString(R.string.chat_notification_channel_name),
             NotificationManager.IMPORTANCE_HIGH
@@ -139,7 +217,18 @@ class ChatNotificationHelper(
             description = appContext.getString(R.string.chat_notification_channel_desc)
             enableVibration(true)
         }
-        manager.createNotificationChannel(channel)
+
+        val callChannel = NotificationChannel(
+            CALL_CHANNEL_ID,
+            appContext.getString(R.string.call_notification_channel_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = appContext.getString(R.string.call_notification_channel_desc)
+            enableVibration(true)
+        }
+
+        manager.createNotificationChannel(chatChannel)
+        manager.createNotificationChannel(callChannel)
     }
 
     private fun buildOpenAppIntent(roomId: String): PendingIntent {
@@ -164,7 +253,9 @@ class ChatNotificationHelper(
 
     companion object {
         private const val CHAT_CHANNEL_ID = "local_share_chat"
+        private const val CALL_CHANNEL_ID = "local_share_calls"
         private const val MERGED_NOTIFICATION_ID = 7001
+        private const val CALL_NOTIFICATION_ID = 7002
         private const val MAX_HISTORY = 12
     }
 }
