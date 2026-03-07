@@ -1,4 +1,4 @@
-package com.example.localshare.data.network
+﻿package com.example.localshare.data.network
 
 import android.content.Context
 import android.net.Uri
@@ -13,6 +13,7 @@ import com.example.localshare.data.model.PeerDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.logging.LogLevel
 import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -55,6 +56,11 @@ class LocalApiClient(
     private val client = HttpClient {
         install(ContentNegotiation) { json(json) }
         install(WebSockets)
+        install(HttpTimeout) {
+            requestTimeoutMillis = 4_000
+            connectTimeoutMillis = 2_500
+            socketTimeoutMillis = 4_000
+        }
         install(Logging) { level = LogLevel.INFO }
     }
 
@@ -348,5 +354,7 @@ class LocalApiClient(
         return pairingInfo ?: error("Client not configured")
     }
 }
+
+
 
 

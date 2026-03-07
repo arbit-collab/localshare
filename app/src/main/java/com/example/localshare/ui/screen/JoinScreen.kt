@@ -126,6 +126,11 @@ fun JoinScreen(
         Button(
             onClick = {
                 val hostIp = ip.trim()
+                if (!vm.isWifiConnected()) {
+                    Toast.makeText(context, "Connect to the host hotspot Wi-Fi first", Toast.LENGTH_SHORT).show()
+                    return@Button
+                }
+
                 if (hostIp.isBlank()) {
                     Toast.makeText(context, "Enter host IP", Toast.LENGTH_SHORT).show()
                     return@Button
@@ -134,7 +139,7 @@ fun JoinScreen(
                 if (!vm.isSameNetworkAsHost(hostIp)) {
                     Toast.makeText(
                         context,
-                        "Could not verify same subnet. Trying connection anyway.",
+                        "Could not verify same subnet. Trying common hotspot IPs anyway.",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -142,17 +147,32 @@ fun JoinScreen(
                 val cleanPort = port.toIntOrNull() ?: AppDefaults.DEFAULT_PORT
                 connecting = true
 
+                val subnet = hostIp.substringBeforeLast('.', "")
                 val candidateIps = linkedSetOf<String>().apply {
                     add(hostIp)
-                    if (!ipEdited) suggestions.forEach { add(it) }
+                    suggestions.forEach { add(it) }
+
+                    if (subnet.isNotBlank()) {
+                        add("$subnet.1")
+                        add("$subnet.43")
+                        add("$subnet.100")
+                        add("$subnet.137")
+                        add("$subnet.254")
+                    }
+
+                    add("192.168.43.1")
+                    add("192.168.137.1")
+                    add("192.168.1.1")
+                    add("10.0.0.1")
+                    add("172.20.10.1")
                 }.filter { it.isNotBlank() }
 
                 fun attemptConnect(index: Int, lastError: String) {
-                    if (index >= candidateIps.size || index >= 4) {
+                    if (index >= candidateIps.size || index >= 8) {
                         connecting = false
                         Toast.makeText(
                             context,
-                            if (lastError.isBlank()) "Could not connect" else lastError,
+                            if (lastError.isBlank()) "Could not connect. Ensure both phones are on the same hotspot, mobile data fallback is off, and AP isolation is OFF." else lastError,
                             Toast.LENGTH_LONG
                         ).show()
                         return
@@ -164,14 +184,14 @@ fun JoinScreen(
                             connecting = false
                             onConnected()
                         } else {
-                            val canRetry = !ipEdited && index + 1 < candidateIps.size
+                            val canRetry = index + 1 < candidateIps.size
                             if (canRetry) {
                                 attemptConnect(index + 1, error)
                             } else {
                                 connecting = false
                                 Toast.makeText(
                                     context,
-                                    if (error.isBlank()) "Could not connect" else error,
+                                    if (error.isBlank()) "Could not connect. Ensure both phones are on the same hotspot, mobile data fallback is off, and AP isolation is OFF." else error,
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
@@ -226,4 +246,3 @@ fun JoinScreen(
         }
     }
 }
-

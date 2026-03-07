@@ -17,6 +17,7 @@ import com.example.localshare.data.model.PeerDto
 import com.example.localshare.data.model.TransferDirection
 import com.example.localshare.data.model.TransferStatus
 import com.example.localshare.data.network.LocalApiClient
+import com.example.localshare.data.network.NetworkUtils
 import com.example.localshare.data.session.SessionStore
 import com.example.localshare.service.AppVisibilityTracker
 import com.example.localshare.service.ChatNotificationHelper
@@ -73,6 +74,9 @@ class LocalShareRepository(
     private val _incomingCallFrames = MutableSharedFlow<CallFrame>(extraBufferCapacity = 128)
     val incomingCallFrames: SharedFlow<CallFrame> = _incomingCallFrames.asSharedFlow()
 
+    private val _removedByHostEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val removedByHostEvents: SharedFlow<Unit> = _removedByHostEvents.asSharedFlow()
+
     val hostState: StateFlow<HostState> = hostManager.hostState
 
     val messages = _currentRoomId.flatMapLatest { db.messageDao().observeRoom(it) }
@@ -126,15 +130,21 @@ class LocalShareRepository(
     }
 
     suspend fun connectToHost(baseUrl: String, token: String, deviceName: String): String? {
+        val isLoopback = baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")
+        if (!isLoopback) {
+            // Some Android 10 ROMs prefer cellular for socket traffic unless we pin to Wi-Fi.
+            NetworkUtils.bindProcessToWifi(context)
+        }
+
         apiClient.configure(baseUrl = baseUrl, token = token, name = deviceName)
 
         val joinCheck = runCatching {
             var lastError: Throwable? = null
-            repeat(4) { attempt ->
+            repeat(8) { attempt ->
                 val result = runCatching { apiClient.checkJoinAllowed(deviceName) }
                 if (result.isSuccess) return@runCatching result.getOrThrow()
                 lastError = result.exceptionOrNull()
-                if (attempt < 3) delay(500L * (attempt + 1))
+                if (attempt < 7) delay((attempt + 1) * 450L)
             }
             throw (lastError ?: IllegalStateException("Join check failed"))
         }.getOrElse { err ->
@@ -142,7 +152,7 @@ class LocalShareRepository(
             return if (raw.contains("401")) {
                 "Invalid pair token. Use the same token on host and joiner."
             } else {
-                "Unable to reach host. Verify hotspot + host IP, then try again."
+                "Unable to reach host. Ensure both phones are on the same hotspot and mobile data fallback is off."
             }
         }
 
@@ -179,6 +189,7 @@ class LocalShareRepository(
         selfDeviceName = ""
         lastMessageSyncTs = 0L
         sessionStore.clearSession()
+        NetworkUtils.clearProcessNetworkBinding(context)
 
         return exportPath
     }
@@ -549,6 +560,7 @@ class LocalShareRepository(
         scope.launch {
             teardownRealtimeConnections(clearConnection = true)
         }
+        NetworkUtils.clearProcessNetworkBinding(context)
         apiClient.close()
     }
 
@@ -557,6 +569,8 @@ class LocalShareRepository(
         wsJob = scope.launch {
             while (isActive) {
                 if (_connection.value == null) break
+                var removedByHost = false
+
                 runCatching {
                     wsSession = apiClient.openChatSession()
                     val session = wsSession ?: return@runCatching
@@ -568,9 +582,26 @@ class LocalShareRepository(
                             handleIncomingEnvelope(envelope)
                         }
                     }
-                }.onFailure {
+
+                    val closeReason = runCatching { session.closeReason.await() }.getOrNull()
+                    if (closeReason?.message?.contains("Removed by host", ignoreCase = true) == true) {
+                        removedByHost = true
+                    }
+                }.onFailure { err ->
                     _peers.value = emptyList()
-                    delay(1500)
+                    if (err.message.orEmpty().contains("Removed by host", ignoreCase = true)) {
+                        removedByHost = true
+                    } else {
+                        delay(1500)
+                    }
+                }
+
+                if (removedByHost) {
+                    notifications.cancelIncomingCallNotification()
+                    _connection.value = null
+                    _peers.value = emptyList()
+                    _removedByHostEvents.tryEmit(Unit)
+                    break
                 }
 
                 if (_connection.value == null) break
@@ -951,16 +982,3 @@ class LocalShareRepository(
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

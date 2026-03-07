@@ -22,7 +22,8 @@ class HostServerManager(
     context: Context,
     db: AppDatabase
 ) {
-    private val server = LocalServer(context, db)
+    private val appContext = context.applicationContext
+    private val server = LocalServer(appContext, db)
 
     private val _hostState = MutableStateFlow(HostState())
     val hostState: StateFlow<HostState> = _hostState.asStateFlow()
@@ -34,10 +35,17 @@ class HostServerManager(
         server.start(port = port, token = token, hostDeviceName = hostDeviceName, maxPeers = safeMaxPeers)
 
         var ip = NetworkUtils.getBestLanIp()
-        repeat(8) {
+        repeat(12) {
             if (ip != "0.0.0.0") return@repeat
             delay(500)
             ip = NetworkUtils.getBestLanIp()
+        }
+
+        if (ip == "0.0.0.0") {
+            val guesses = NetworkUtils.suggestedHostIps(appContext)
+            ip = guesses.firstOrNull { it.startsWith("192.168.") && it.endsWith(".1") }
+                ?: guesses.firstOrNull { it == "172.20.10.1" || it == "10.0.0.1" }
+                ?: "192.168.43.1"
         }
 
         _hostState.value = HostState(

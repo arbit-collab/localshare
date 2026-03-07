@@ -33,6 +33,7 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
     val connection = repository.connection
     val roomId = repository.currentRoomId
     val incomingCallFrames = repository.incomingCallFrames
+    val removedByHostEvents = repository.removedByHostEvents
 
     private val _sessionName = MutableStateFlow("")
     val sessionName: StateFlow<String> = _sessionName.asStateFlow()
@@ -69,6 +70,10 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         _nameLocked.value = true
         sessionStore.saveSessionName(clean)
         return true
+    }
+
+    fun isWifiConnected(): Boolean {
+        return NetworkUtils.isWifiConnected(getApplication())
     }
 
     fun isSameNetworkAsHost(hostIp: String): Boolean {
@@ -257,5 +262,3 @@ class LocalShareViewModel(application: Application) : AndroidViewModel(applicati
         repository.close()
     }
 }
-
-

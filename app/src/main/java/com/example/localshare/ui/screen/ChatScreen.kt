@@ -1,6 +1,8 @@
 package com.example.localshare.ui.screen
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -45,6 +47,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -71,6 +74,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.localshare.data.db.TransferEntity
+import com.example.localshare.data.model.TransferDirection
+import com.example.localshare.data.model.TransferStatus
 import com.example.localshare.service.LiveCallEngine
 import com.example.localshare.service.WalkieTalkieRecorder
 import com.example.localshare.ui.LocalShareViewModel
@@ -91,6 +97,7 @@ fun ChatScreen(
     val messages by vm.messages.collectAsStateWithLifecycleSafe()
     val reactions by vm.reactions.collectAsStateWithLifecycleSafe()
     val files by vm.files.collectAsStateWithLifecycleSafe()
+    val transfers by vm.transfers.collectAsStateWithLifecycleSafe()
     val peers by vm.peers.collectAsStateWithLifecycleSafe()
     val sessionName by vm.sessionName.collectAsStateWithLifecycleSafe()
 
@@ -100,8 +107,10 @@ fun ChatScreen(
     var showAttachMenu by remember { mutableStateOf(false) }
 
     var showEndDialog by remember { mutableStateOf(false) }
+    var removedByHostPrompt by remember { mutableStateOf(false) }
     var endingSession by remember { mutableStateOf(false) }
     var reactionTarget by remember { mutableStateOf<ChatItem.TextMessage?>(null) }
+    var messageActionTarget by remember { mutableStateOf<ChatItem.TextMessage?>(null) }
     var replyingTo by remember { mutableStateOf<ChatItem.TextMessage?>(null) }
 
     var inCall by remember { mutableStateOf(false) }
@@ -183,6 +192,14 @@ fun ChatScreen(
         peers.any { it.id != hostPeerId }
     }
 
+    val activeUploads = remember(transfers) {
+        transfers
+            .filter { it.direction == TransferDirection.OUTGOING }
+            .filter { it.status == TransferStatus.QUEUED || it.status == TransferStatus.IN_PROGRESS }
+            .sortedByDescending { it.updatedAt }
+            .take(6)
+    }
+
     BackHandler { onBack() }
 
     LaunchedEffect(roomId) { vm.setRoom(roomId) }
@@ -244,6 +261,19 @@ fun ChatScreen(
                     runCatching { liveCallEngine.playChunk(chunk) }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.removedByHostEvents.collect {
+            removedByHostPrompt = true
+            runCatching { ringtone?.stop() }
+            inCall = false
+            outgoingRinging = false
+            incomingCallFrom = ""
+            activeCallPeer = ""
+            activeCallId = ""
+            liveCallEngine.stopCall()
         }
     }
 
@@ -339,6 +369,20 @@ fun ChatScreen(
         )
     }
 
+    if (removedByHostPrompt) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Disconnected") },
+            text = { Text("You were removed by host") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removedByHostPrompt = false
+                    onBack()
+                }) { Text("OK") }
+            }
+        )
+    }
+
     if (incomingCallFrom.isNotBlank() && !inCall) {
         AlertDialog(
             onDismissRequest = {},
@@ -364,6 +408,40 @@ fun ChatScreen(
                     inCall = false
                     outgoingRinging = false
                 }) { Text("Reject") }
+            }
+        )
+    }
+
+    messageActionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { messageActionTarget = null },
+            title = { Text("Message actions") },
+            text = {
+                Text(target.text, maxLines = 3)
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("message", target.text))
+                        Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                        messageActionTarget = null
+                    }) { Text("Copy") }
+                    TextButton(onClick = {
+                        replyingTo = target
+                        if (target.receiver.isNotBlank()) {
+                            selectedTarget = if (target.outgoing) target.receiver else target.sender
+                        }
+                        messageActionTarget = null
+                    }) { Text("Reply") }
+                    TextButton(onClick = {
+                        messageActionTarget = null
+                        reactionTarget = target
+                    }) { Text("React") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { messageActionTarget = null }) { Text("Close") }
             }
         )
     }
@@ -451,6 +529,13 @@ fun ChatScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
         )
 
+        if (activeUploads.isNotEmpty()) {
+            UploadProgressPanel(
+                uploads = activeUploads,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -466,7 +551,7 @@ fun ChatScreen(
                         replyToSender = item.replyToSender,
                         replyToBody = item.replyToBody,
                         reactionSummary = reactionSummaryByMessage[item.messageKey].orEmpty(),
-                        onLongPress = { reactionTarget = item },
+                        onLongPress = { messageActionTarget = item },
                         onSwipeReply = {
                             replyingTo = item
                             if (item.receiver.isNotBlank()) {
@@ -742,6 +827,56 @@ private fun formatVoiceDuration(durationMs: Long): String {
 }
 
 @Composable
+private fun UploadProgressPanel(uploads: List<TransferEntity>, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Uploading files", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            uploads.forEach { transfer ->
+                val total = transfer.totalBytes
+                val sent = transfer.transferredBytes.coerceAtLeast(0L)
+                val progress = if (total > 0L) (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(transfer.fileName, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    Text(
+                        text = "${formatBytes(sent)} / ${if (total > 0L) formatBytes(total) else "..."}  |  ${transfer.speedBytesPerSecond} B/s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var index = 0
+    while (value >= 1024.0 && index < units.lastIndex) {
+        value /= 1024.0
+        index += 1
+    }
+    return if (index == 0) {
+        "${value.toLong()} ${units[index]}"
+    } else {
+        String.format(Locale.US, "%.1f %s", value, units[index])
+    }
+}
+
+
+@Composable
 private fun RecipientChooser(peers: List<String>, selectedTarget: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
         Text("Send to", style = MaterialTheme.typography.labelSmall)
@@ -943,6 +1078,21 @@ private sealed class ChatItem {
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

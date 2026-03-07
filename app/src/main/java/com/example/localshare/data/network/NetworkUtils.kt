@@ -1,6 +1,9 @@
 package com.example.localshare.data.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import java.net.Inet4Address
@@ -15,7 +18,8 @@ object NetworkUtils {
     }
 
     fun getBestLanIp(): String {
-        return privateLanCandidates().firstOrNull()?.ip ?: "0.0.0.0"
+        val best = privateLanCandidates().firstOrNull { scoreCandidate(it) >= 20 }
+        return best?.ip ?: "0.0.0.0"
     }
 
     fun allIpv4(): List<String> = allIpv4WithInterface().map { it.ip }.distinct()
@@ -25,39 +29,93 @@ object NetworkUtils {
         return allIpv4().any { localIp -> subnet24(localIp) == hostSubnet }
     }
 
+    fun isWifiConnected(context: Context): Boolean {
+        val cm = context.applicationContext
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun bindProcessToWifi(context: Context): Boolean {
+        val cm = context.applicationContext
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+
+        val wifiNetwork = cm.allNetworks.firstOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } ?: return false
+
+        return runCatching { cm.bindProcessToNetwork(wifiNetwork) }.getOrDefault(false)
+    }
+
+    fun clearProcessNetworkBinding(context: Context) {
+        val cm = context.applicationContext
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        runCatching { cm.bindProcessToNetwork(null) }
+    }
+
     fun suggestedHostIps(context: Context): List<String> {
         val result = linkedSetOf<String>()
         val localIps = allIpv4().toSet()
 
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val wifiGateways = linkedSetOf<String>()
+
+        cm?.allNetworks?.forEach { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@forEach
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@forEach
+
+            val props = cm.getLinkProperties(network) ?: return@forEach
+            props.routes.forEach { route ->
+                val host = route.gateway?.hostAddress?.trim().orEmpty()
+                if (isLikelyIpv4(host)) wifiGateways += host
+            }
+        }
+
+        wifiGateways.forEach { gateway ->
+            if (gateway !in localIps) result += gateway
+            addSubnetHeuristics(result, gateway)
+        }
+
         val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiInfo = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        val currentSsid = normalizeSsid(wifiInfo)
+
         val dhcp = wifiManager?.dhcpInfo
         if (dhcp != null && dhcp.gateway != 0) {
             val gateway = intToIp(dhcp.gateway)
             if (gateway !in localIps) result += gateway
+            addSubnetHeuristics(result, gateway)
+        }
 
-            val subnet = gateway.substringBeforeLast('.', "")
-            if (subnet.isNotBlank()) {
-                result += "$subnet.1"
-                result += "$subnet.43"
-                result += "$subnet.100"
+        if (!currentSsid.isNullOrBlank() && currentSsid != "<unknown ssid>") {
+            val ipAddress = wifiInfo?.ipAddress ?: 0
+            if (ipAddress != 0) {
+                val localIp = intToIp(ipAddress)
+                addSubnetHeuristics(result, localIp)
             }
         }
 
         privateLanCandidates().forEach { candidate ->
-            val subnet = candidate.ip.substringBeforeLast('.', "")
-            if (subnet.isNotBlank()) {
-                result += "$subnet.1"
-                result += "$subnet.43"
-                result += "$subnet.100"
-            }
+            addSubnetHeuristics(result, candidate.ip)
         }
 
         result += "192.168.43.1"
+        result += "192.168.137.1"
         result += "192.168.1.1"
         result += "10.0.0.1"
         result += "172.20.10.1"
 
-        // Show local addresses last; users usually need host/gateway first.
+        // Show top-ranked local addresses next, then all local addresses last.
+        privateLanCandidates()
+            .filter { scoreCandidate(it) >= 20 }
+            .forEach { candidate -> result += candidate.ip }
+
         privateLanCandidates().forEach { candidate -> result += candidate.ip }
 
         return result.filter { it.isNotBlank() }.take(20)
@@ -136,6 +194,26 @@ object NetworkUtils {
             ((value shr 8) and 0xFF) + "." +
             ((value shr 16) and 0xFF) + "." +
             ((value shr 24) and 0xFF)
+    }
+
+    private fun addSubnetHeuristics(result: MutableSet<String>, ip: String) {
+        val subnet = ip.substringBeforeLast('.', "")
+        if (subnet.isBlank()) return
+        result += "$subnet.1"
+        result += "$subnet.43"
+        result += "$subnet.100"
+        result += "$subnet.137"
+        result += "$subnet.254"
+    }
+
+    private fun isLikelyIpv4(value: String): Boolean {
+        val parts = value.split('.')
+        if (parts.size != 4) return false
+        return parts.all { it.toIntOrNull() != null }
+    }
+
+    private fun normalizeSsid(info: WifiInfo?): String? {
+        return info?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"")
     }
 
     private data class InterfaceIp(
